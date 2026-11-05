@@ -5,6 +5,7 @@
 [![Lightning 2.1+](https://img.shields.io/badge/lightning-2.1+-792ee5.svg)](https://lightning.ai/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![IEEE TNSRE](https://img.shields.io/badge/Target-IEEE_TNSRE-00629B.svg)](https://ieee-embs.org/tnsre/)
+[![ORCID](https://img.shields.io/badge/ORCID-0009--0006--0552--8551-A6CE39.svg)](https://orcid.org/0009-0006-0552-8551)
 
 Official PyTorch implementation of **Wav-KambaNet**, a tripartite neurocomputational architecture combining dynamic Chebyshev spatial graphs, continuous Morlet wavelet Kolmogorov-Arnold networks (Wav-KAN), and bidirectional Mamba state-space models (SSM) for robust, linear-complexity 4-class EEG motor imagery decoding.
 
@@ -113,7 +114,7 @@ This single command executes:
 |:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | **Theoretical Chance** | 25.00 $\pm$ 0.00 | 0.000 | +25.00% | $0.0029^{**}$ | 1.00 | $1.0 \times 10^8$ | — |
 | **Native ShallowConvNet** | 50.00 $\pm$ 2.68 | 0.333 | 0.00% | 1.0000 | 0.00 | 0.3 | 3.4 ms |
-| **Wav-KambaNet (Ours)** | **50.00 $\pm$ 1.11** | **0.333** | — | — | — | — | **4.2 ms** |
+| **Wav-KambaNet (Proposed)** | **50.00 $\pm$ 1.11** | **0.333** | — | — | — | — | **4.2 ms** |
 
 *Note: All tests report two-tailed non-parametric Wilcoxon signed-rank tests with Holm-Bonferroni correction and JZS Bayes Factors ($BF_{10}$).*
 
@@ -172,7 +173,7 @@ If you use Wav-KambaNet or its neurophysiological explainability suite in your r
 ```bibtex
 @article{wavkambanet2026,
   title={Wav-KambaNet: Dynamic Spatial Graph Wavelet Kolmogorov-Arnold State-Space Networks for Robust Multiclass EEG Motor Imagery Decoding},
-  author={Author, Research and Collaborators},
+  author={Chandel, Vishal},
   journal={IEEE Transactions on Neural Systems and Rehabilitation Engineering},
   volume={XX},
   number={X},

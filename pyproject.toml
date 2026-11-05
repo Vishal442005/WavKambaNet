@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wav-kambanet"
-version = "1.0.0"
+version = "1.1.0"
 description = "Wav-KambaNet: Dynamic Spatial Graph Wavelet Kolmogorov-Arnold State-Space Networks for Robust Multiclass EEG Motor Imagery Decoding"
 authors = [
-    { name = "BCI Research Team" }
+    { name = "Vishal Chandel", email = "vishal442005@outlook.com" }
 ]
 license = { text = "MIT" }
 readme = "README.md"
@@ -28,8 +28,8 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/your-username/Wav-KambaNet"
-Repository = "https://github.com/your-username/Wav-KambaNet.git"
+Homepage = "https://github.com/Vishal442005/WavKambaNet"
+Repository = "https://github.com/Vishal442005/WavKambaNet.git"
 
 [tool.setuptools.packages.find]
 where = ["."]

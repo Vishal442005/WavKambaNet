@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use this software or research framework, please cite it as below."
+title: "Wav-KambaNet: Dynamic Spatial Graph Wavelet Kolmogorov-Arnold State-Space Networks for Robust Multiclass EEG Motor Imagery Decoding"
+version: 1.1.0
+date-released: "2026-11-05"
+authors:
+  - family-names: "Chandel"
+    given-names: "Vishal"
+    orcid: "https://orcid.org/0009-0006-0552-8551"
+    affiliation: "Cybernetics Motor Research Foundation"
+repository-code: "https://github.com/Vishal442005/WavKambaNet"
+url: "https://github.com/Vishal442005/WavKambaNet"
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.23609996
+license: MIT
+keywords:
+  - "Brain-Computer Interfaces"
+  - "Electroencephalography"
+  - "Motor Imagery"
+  - "Kolmogorov-Arnold Networks"
+  - "Mamba State-Space Model"
+  - "Chebyshev Graph Convolutions"
