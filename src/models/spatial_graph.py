@@ -455,7 +455,8 @@ class SpatialGraphEncoder(nn.Module):
             self.gcn_layers.append(
                 ChebConv(in_channels=in_dim, out_channels=out_dim, K=cheb_k)
             )
-            self.batch_norms.append(nn.BatchNorm2d(out_dim))
+            num_groups = math.gcd(out_dim, 8)
+            self.batch_norms.append(nn.GroupNorm(num_groups=num_groups, num_channels=out_dim))
             self.dropouts.append(nn.Dropout(dropout) if dropout > 0.0 else nn.Identity())
             in_dim = out_dim
 
@@ -546,3 +547,157 @@ class SpatialGraphEncoder(nn.Module):
         out = h_pooled.transpose(1, 2).contiguous()
         out = self.spatial_proj(out)
         return out
+
+
+# ============================================================================
+# Quadrature-Preserving Dynamic Chebyshev Spatial Unmixer (EEG Stage 2)
+# ============================================================================
+
+class DynamicChebSpatialUnmixer(nn.Module):
+    """
+    Linear Quadrature-Preserving Dynamic Chebyshev Spatial Graph Filter.
+
+    Operates directly on complex/quadrature narrowband EEG signals (u_cos, v_sin)
+    of shape (B, C, M, T') so linear volume-conduction unmixing obeys cortical
+    leadfield superposition prior to non-linear analytic log-bandpower extraction.
+
+    Includes:
+    - 3D 10-10 geometric RBF prior A_geo combined via learnable gate alpha
+      with symmetric functional affinity sigma((M + M^T) / 2).
+    - K-th order Chebyshev spectral filtering shared linearly across quadrature pairs.
+    - Signed CSP-compatible spatial hub projection (C -> num_hubs) enabling
+      both localized amplification and bipolar lateralization (e.g., C3 - C4).
+    - Optional Dirichlet graph smoothness regularization loss for interpretability.
+    """
+
+    def __init__(
+        self,
+        num_channels: int = 64,
+        num_wavelets: int = 12,
+        num_hubs: int = 16,
+        cheb_k: int = 3,
+        electrode_positions: Optional[np.ndarray] = None,
+        ch_names: Optional[List[str]] = None,
+        learnable_edges: bool = True,
+        use_graph: bool = True,
+        dropout: float = 0.15,
+    ) -> None:
+        super().__init__()
+        self.num_channels = int(num_channels)
+        self.num_wavelets = int(num_wavelets)
+        self.num_hubs = int(num_hubs)
+        self.cheb_k = int(cheb_k)
+        self.learnable_edges = bool(learnable_edges)
+        self.use_graph = bool(use_graph)
+
+        if electrode_positions is None:
+            if ch_names is not None and HAS_MNE:
+                electrode_positions = get_electrode_positions(ch_names)
+            else:
+                indices = np.arange(0, num_channels, dtype=float) + 0.5
+                phi = np.arccos(1 - 2 * indices / num_channels)
+                theta = np.pi * (1 + 5 ** 0.5) * indices
+                x = 0.085 * np.cos(theta) * np.sin(phi)
+                y = 0.085 * np.sin(theta) * np.sin(phi)
+                z = 0.085 * np.cos(phi)
+                electrode_positions = np.stack([x, y, z], axis=1)
+
+        fixed_adj = build_eeg_adjacency_matrix(
+            electrode_positions,
+            sigma=None,
+            threshold=0.10,
+            add_self_loops=False,
+        )
+        self.register_buffer("fixed_adj", fixed_adj)
+
+        if self.use_graph:
+            if self.learnable_edges:
+                init_edge = torch.randn(num_channels, num_channels) * 0.02
+                init_edge = 0.5 * (init_edge + init_edge.t())
+                self.learnable_adj_param = nn.Parameter(init_edge)
+                self.alpha = nn.Parameter(torch.tensor(0.75))
+            else:
+                self.register_parameter("learnable_adj_param", None)
+                self.register_parameter("alpha", None)
+
+            # K-order scalar/channelwise Chebyshev weights shared per band M: (K, M)
+            # Band-preserving spectral graph filter keeps each Morlet band orthogonal
+            self.cheb_weights = nn.Parameter(torch.empty(self.cheb_k, self.num_wavelets))
+            nn.init.normal_(self.cheb_weights, mean=0.0, std=0.5 / math.sqrt(self.cheb_k))
+            with torch.no_grad():
+                # Identity-preserving skip bias on T_0 = I
+                self.cheb_weights[0].fill_(1.0)
+
+        # Signed spatial hub projection per wavelet band: (M, num_hubs, C)
+        # Enables signed bipolar lateralization (e.g. +C3 - C4) akin to FBCSP spatial filters
+        self.hub_proj = nn.Parameter(torch.empty(self.num_wavelets, self.num_hubs, self.num_channels))
+        nn.init.kaiming_uniform_(self.hub_proj, a=math.sqrt(5))
+        self.dropout = nn.Dropout(dropout) if dropout > 0.0 else nn.Identity()
+
+    def get_current_adjacency(self) -> torch.Tensor:
+        if not self.use_graph:
+            return self.fixed_adj
+        if not self.learnable_edges or self.learnable_adj_param is None:
+            return self.fixed_adj
+        alpha = torch.clamp(self.alpha, 0.0, 1.0)
+        learn_adj = 0.5 * (self.learnable_adj_param + self.learnable_adj_param.t())
+        learn_adj = torch.sigmoid(learn_adj)
+        diag_mask = ~torch.eye(self.num_channels, dtype=torch.bool, device=learn_adj.device)
+        learn_adj = learn_adj * diag_mask
+        return alpha * self.fixed_adj + (1.0 - alpha) * learn_adj
+
+    def _cheb_filter(self, z: torch.Tensor, laplacian: torch.Tensor) -> torch.Tensor:
+        """Apply K-order Chebyshev graph convolution to z of shape (B, C, M, T)."""
+        B, C, M, T = z.shape
+        z_flat = z.reshape(B, C, M * T)
+
+        T_0 = z_flat
+        out = T_0.reshape(B, C, M, T) * self.cheb_weights[0].view(1, 1, M, 1)
+
+        if self.cheb_k > 1:
+            T_1 = torch.einsum("ij,bjf->bif", laplacian, T_0)
+            out = out + T_1.reshape(B, C, M, T) * self.cheb_weights[1].view(1, 1, M, 1)
+            T_prev2, T_prev1 = T_0, T_1
+            for k in range(2, self.cheb_k):
+                T_k = 2.0 * torch.einsum("ij,bjf->bif", laplacian, T_prev1) - T_prev2
+                out = out + T_k.reshape(B, C, M, T) * self.cheb_weights[k].view(1, 1, M, 1)
+                T_prev2, T_prev1 = T_prev1, T_k
+
+        return out
+
+    def forward(
+        self,
+        u_cos: torch.Tensor,
+        v_sin: torch.Tensor,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """
+        Args:
+            u_cos: (B, C, M, T) real bandpass signals
+            v_sin: (B, C, M, T) imaginary quadrature bandpass signals
+        Returns:
+            u_hubs: (B, H, M, T) spatially unmixed real modes
+            v_hubs: (B, H, M, T) spatially unmixed quadrature modes
+        """
+        if self.use_graph:
+            adj = self.get_current_adjacency()
+            laplacian = compute_chebyshev_laplacian(adj)
+            u_filt = self._cheb_filter(u_cos, laplacian)
+            v_filt = self._cheb_filter(v_sin, laplacian)
+        else:
+            u_filt = u_cos
+            v_filt = v_sin
+
+        # Signed CSP-style hub projection with smooth L2 max-norm <= 1.0 constraint
+        w_norm = torch.clamp(torch.norm(self.hub_proj, p=2, dim=-1, keepdim=True), min=1.0)
+        w_hub = self.hub_proj / w_norm
+        u_hubs = torch.einsum("bcmt,mhc->bhmt", u_filt, w_hub)
+        v_hubs = torch.einsum("bcmt,mhc->bhmt", v_filt, w_hub)
+        return u_hubs, v_hubs
+
+    @torch.no_grad()
+    def get_hub_importance(self) -> np.ndarray:
+        """Return per-electrode normalized spatial hub importance across wavelet bands."""
+        hub_w = self.hub_proj.abs().mean(dim=(0, 1))  # (C,)
+        hub_w = hub_w / (hub_w.max() + 1e-8)
+        return hub_w.cpu().numpy()
+

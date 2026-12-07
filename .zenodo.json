@@ -1,0 +1,24 @@
+{
+  "title": "Vishal442005/WavKambaNet: WavKambaNet v1.1.0: Camera-Ready Publication & Official Research Release",
+  "upload_type": "software",
+  "description": "Official camera-ready implementation and empirical benchmarking suite for Wav-KambaNet: Dynamic Spatial Graph Wavelet Kolmogorov-Arnold State-Space Networks for Robust Multiclass EEG Motor Imagery Decoding.",
+  "creators": [
+    {
+      "name": "Chandel, Vishal",
+      "affiliation": "Cybernetics Motor Research Foundation",
+      "orcid": "0009-0006-0552-8551"
+    }
+  ],
+  "access_right": "open",
+  "license": "mit",
+  "keywords": [
+    "Brain-Computer Interfaces",
+    "Electroencephalography",
+    "Motor Imagery",
+    "Wavelet KAN",
+    "Mamba SSM",
+    "Chebyshev GCN",
+    "Neurotechnology"
+  ],
+  "version": "1.1.0"
+}

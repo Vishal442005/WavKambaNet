@@ -1,0 +1,137 @@
+# Paper 1: Wav-KambaNet Configuration
+# =====================================
+# Independent from Paper 2. No shared results or data splits.
+
+# Paths — data is in shared parent directory but results are isolated
+data:
+  physionet_dir: "../Motor"           # Shared raw data (read-only)
+  bci_iv_2a_dir: "data/bci_iv_2a"    # Downloaded via MOABB (Paper 1 only)
+  processed_dir: "data/processed"     # Paper 1 processed data
+  cache_dir: "data/cache"
+  results_dir: "results"              # Paper 1 results ONLY
+
+# Preprocessing
+preprocessing:
+  l_freq: 0.5
+  h_freq: 45.0
+  notch_freq: 60.0
+  ref_type: "average"
+  tmin: 0.0
+  tmax: 4.0
+  baseline: null
+  ica:
+    enabled: true
+    n_components: 20
+    method: "fastica"
+  normalize: "zscore"
+  resample_freq: 250
+
+# PhysioNet-specific
+physionet:
+  imagery_runs:
+    left_right: [4, 8, 12]
+    fists_feet: [6, 10, 14]
+  events:
+    T0: "rest"
+    T1_lr: "left_fist"
+    T2_lr: "right_fist"
+    T1_ff: "both_fists"
+    T2_ff: "both_feet"
+  exclude_subjects: [88, 92, 100]
+
+# Model — Wav-KambaNet v2.2 (Pruned iso-FLOPs optimal architecture)
+model:
+  name: "wav_kambanet"
+
+  # Stage 1: Quadrature Continuous Temporal Morlet Filterbank
+  morlet_bank:
+    enabled: true                       # Set false for ablation A6
+    num_wavelets: 12
+    kernel_seconds: 0.40
+    f_min: 2.0
+    f_max: 36.0
+
+  # Stage 2: Dynamic Chebyshev Spatial Unmixer
+  spatial:
+    use_spatial_graph: true             # Set false for ablation A4
+    learnable_edges: true
+    cheb_k: 3
+    num_spatial_hubs: 8
+    envelope_stride_sec: 0.14
+    dropout: 0.30
+
+  # Stage 3: Spectral Mixing (pruned via iso-FLOPs ablation A2)
+  wav_kan:
+    enabled: false                      # False = Linear+GELU (74.77%, 26.1K params on 22-ch); True = ablation A1
+    wavelet_type: "morlet"
+    kan_num_wavelets: 4
+
+  # Stage 4: Bidirectional Mamba SSM
+  mamba:
+    enabled: true                       # Set false for Transformer ablation A3
+    d_model: 32
+    d_state: 8
+    d_conv: 4
+    expand_factor: 1
+    num_layers: 1
+    bidirectional: true                 # Set false for unidirectional ablation A5
+    dropout: 0.20
+
+  # Stage 5: Classification Head
+  classifier:
+    type: "linear"                      # linear | kan (kan = ablation A7)
+    dropout: 0.35
+
+# Training
+training:
+  seed: 42
+  epochs: 120
+  batch_size: 32
+  early_stopping_patience: 25
+  gradient_clip_max_norm: 1.0
+
+  optimizer:
+    type: "adamw"
+    lr: 0.002
+    weight_decay: 0.01
+    betas: [0.9, 0.999]
+
+  scheduler:
+    type: "cosine_annealing"
+    eta_min: 0.00001
+
+  loss:
+    type: "cross_entropy"
+    label_smoothing: 0.05
+
+  alignment: "euclidean"                # Unsupervised Euclidean Alignment (He & Wu, 2020)
+  segmentation_reconstruction: true     # S&R batch augmentation (Lotte et al., 2018)
+
+# Evaluation
+evaluation_mode: "within_subject"       # within_subject | cross_subject
+
+evaluation:
+  within_subject:
+    cv_folds: 5
+    stratified: true
+  cross_subject:
+    method: "loso"
+  metrics: ["accuracy", "kappa", "f1_macro", "confusion_matrix"]
+  stats:
+    test: "wilcoxon"
+    alpha: 0.05
+
+# Ablation study flags
+ablation:
+  use_graph: true           # A4: set false to replace graph conv with standard conv
+  use_wavkan: true          # A2: set false to replace KAN with MLP
+  use_mamba: true           # A3: set false to replace Mamba with Transformer
+  bidirectional: true       # A5: set false for unidirectional only
+  wavelet_type: "morlet"    # A6: morlet | mexican_hat | bspline
+  d_state: 16              # A7: sweep {8, 16, 32, 64}
+
+# Logging
+wandb:
+  project: "paper1-wav-kambanet"
+  entity: null
+  tags: ["eeg", "motor-imagery", "mamba", "kan", "bci", "paper1"]

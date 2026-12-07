@@ -29,6 +29,7 @@ the network to perform adaptive, subject-specific time-frequency decomposition.
 import math
 from typing import Callable, Optional, Tuple, Union
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -528,3 +529,123 @@ class WavKAN(nn.Module):
                 x = self.norms[i](x)
                 x = self.dropout(x)
         return x
+
+
+# ============================================================================
+# Continuous Temporal Quadrature Morlet Wavelet Filterbank (EEG Stage 1)
+# ============================================================================
+
+class TemporalMorletBank(nn.Module):
+    """
+    Continuous Learnable Analytic Morlet Wavelet Filterbank via Exact Spectral Convolution.
+
+    Evaluates admissible continuous Gabor/Morlet wavelets directly in the Fourier domain:
+        H_m(f) = exp(-2 pi^2 sigma_m^2 (f - f_m)^2) - exp(-2 pi^2 sigma_m^2 (f^2 + f_m^2))
+    guaranteeing zero DC leakage (H_m(0) = 0), smooth frequency-domain differentiability
+    wrt center frequencies f_m in [f_min, f_max] and envelope widths sigma_m (2*M params total),
+    and zero cuDNN workspace overhead. Reconstructs the complex analytic signal U + i V.
+    """
+
+    def __init__(
+        self,
+        num_wavelets: int = 10,
+        sampling_rate: float = 160.0,
+        f_min: float = 4.0,
+        f_max: float = 38.0,
+        kernel_seconds: float = 0.40,
+        stride: int = 1,
+    ) -> None:
+        super().__init__()
+        self.num_wavelets = int(num_wavelets)
+        self.sampling_rate = float(sampling_rate)
+        self.f_min = float(f_min)
+        self.f_max = float(min(f_max, 0.46 * sampling_rate))
+        self.stride = int(stride)
+
+        # Initialize center frequencies spanning theta (4-7), mu (8-13), beta (14-34)
+        init_freqs = torch.linspace(self.f_min + 1.0, self.f_max - 2.0, steps=self.num_wavelets)
+        p_f = torch.clamp((init_freqs - self.f_min) / (self.f_max - self.f_min), 1e-3, 1.0 - 1e-3)
+        self.freq_logits = nn.Parameter(torch.log(p_f / (1.0 - p_f)))
+
+        self.sigma_min = 0.015
+        self.sigma_max = 0.380
+        init_sigmas = torch.clamp(5.0 / (2.0 * math.pi * init_freqs), self.sigma_min + 0.01, self.sigma_max - 0.01)
+        p_s = torch.clamp((init_sigmas - self.sigma_min) / (self.sigma_max - self.sigma_min), 1e-3, 1.0 - 1e-3)
+        self.sigma_logits = nn.Parameter(torch.log(p_s / (1.0 - p_s)))
+
+    def get_physical_params(self) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Return constrained (center_freqs_hz, sigmas_sec)."""
+        freqs = self.f_min + (self.f_max - self.f_min) * torch.sigmoid(self.freq_logits)
+        sigmas = self.sigma_min + (self.sigma_max - self.sigma_min) * torch.sigmoid(self.sigma_logits)
+        return freqs, sigmas
+
+    def _build_spectral_bank(self, freqs_grid: torch.Tensor) -> torch.Tensor:
+        """Construct zero-DC L2-normalized frequency-domain Morlet responses (M, F_bins)."""
+        f_m, s_m = self.get_physical_params()
+        f_m = f_m.unsqueeze(1)  # (M, 1)
+        s_m = s_m.unsqueeze(1)  # (M, 1)
+        fg = freqs_grid.unsqueeze(0)  # (1, F_bins)
+
+        coeff = 2.0 * (math.pi ** 2) * (s_m ** 2)
+        H = torch.exp(-coeff * ((fg - f_m) ** 2)) - torch.exp(-coeff * (fg ** 2 + f_m ** 2))
+        # Out-of-place zero DC mask
+        dc_mask = (freqs_grid > 0).to(H.dtype).unsqueeze(0)
+        H = H * dc_mask
+        # Energy normalization per wavelet band
+        H = H / (torch.norm(H, p=2, dim=-1, keepdim=True) + 1e-8)
+        return H * math.sqrt(float(freqs_grid.shape[0]))
+
+    def forward(self, x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        """
+        Apply analytic quadrature Morlet filterbank per EEG channel using memory-efficient
+        real-to-real spectral convolution (zero complex-zero padding overhead).
+
+        Args:
+            x: (B, C, T)
+        Returns:
+            u_cos: (B, C, M, T') real-part bandpass signals
+            v_sin: (B, C, M, T') quadrature-part bandpass signals
+        """
+        B, C, T = x.shape
+        X_rfft = torch.fft.rfft(x, dim=-1)  # (B, C, F_rfft)
+        freqs_grid = torch.fft.rfftfreq(T, d=1.0 / self.sampling_rate, device=x.device, dtype=x.dtype)
+
+        # Antialiased spectral truncation when downsampling by self.stride
+        if self.stride > 1:
+            T_out = max(16, T // self.stride)
+            F_sub = T_out // 2 + 1
+            X_sub = X_rfft[..., :F_sub]
+            freqs_sub = freqs_grid[:F_sub]
+            H = self._build_spectral_bank(freqs_sub)  # (M, F_sub)
+            scale = float(T_out) / float(T)
+        else:
+            T_out = T
+            X_sub = X_rfft
+            H = self._build_spectral_bank(freqs_grid)
+            scale = 1.0
+
+        Z_pos = X_sub.unsqueeze(2) * H.unsqueeze(0).unsqueeze(0) * scale  # (B, C, M, F_sub)
+        u_cos = torch.fft.irfft(Z_pos, n=T_out, dim=-1)
+        # Hilbert 90-degree phase quadrature: multiply positive-freq spectrum by -i
+        Z_quad = Z_pos * (-1j)
+        Z_quad[..., 0] = 0.0
+        if T_out % 2 == 0:
+            Z_quad[..., -1] = 0.0
+        v_sin = torch.fft.irfft(Z_quad, n=T_out, dim=-1)
+        return u_cos, v_sin
+
+    @torch.no_grad()
+    def get_frequency_response(self, n_fft: int = 1024) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Compute exact frequency response curves of trained Morlet filters."""
+        freqs_hz, sigmas_sec = self.get_physical_params()
+        device = freqs_hz.device
+        fft_freqs_t = torch.fft.rfftfreq(n_fft, d=1.0 / self.sampling_rate, device=device, dtype=freqs_hz.dtype)
+        H = self._build_spectral_bank(fft_freqs_t)
+        H_norm = H / (H.max(dim=-1, keepdim=True).values + 1e-8)
+        return (
+            fft_freqs_t.cpu().numpy(),
+            H_norm.cpu().numpy(),
+            freqs_hz.cpu().numpy(),
+            sigmas_sec.cpu().numpy(),
+        )
+

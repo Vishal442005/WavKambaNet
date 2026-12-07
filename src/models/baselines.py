@@ -398,15 +398,20 @@ def get_baseline_model(
     n_channels: int = 64,
     n_timepoints: int = 640,
     n_classes: int = 4,
+    sfreq: float = 160.0,
     **kwargs: Any,
 ) -> nn.Module:
     """
-    Convenience factory to instantiate any baseline model by name.
+    Unified factory for canonical MI-EEG baseline architectures.
 
     Supported names:
     - 'eegnet'
     - 'shallow_convnet', 'shallow_fbcspnet', 'shallow'
     - 'deep_convnet', 'deep4net', 'deep'
+    - 'fbcnet'
+    - 'eegconformer', 'conformer'
+    - 'atcnet'
+    - 'conv_bimamba' (iso-FLOPs matched Conv1D + BiMamba baseline)
     """
     name = model_name.lower().replace("-", "_")
     if name in {"eegnet", "eegnetv4"}:
@@ -415,8 +420,56 @@ def get_baseline_model(
         return get_shallow_convnet(n_channels, n_timepoints, n_classes, **kwargs)
     elif name in {"deep_convnet", "deep4net", "deep"}:
         return get_deep_convnet(n_channels, n_timepoints, n_classes, **kwargs)
+    elif name == "fbcnet":
+        if not HAS_BRAINDECODE or not hasattr(bdm, "FBCNet"):
+            raise RuntimeError("braindecode.models.FBCNet is required.")
+        return bdm.FBCNet(
+            n_chans=n_channels,
+            n_outputs=n_classes,
+            n_times=n_timepoints,
+            sfreq=sfreq,
+            **kwargs,
+        )
+    elif name in {"eegconformer", "conformer"}:
+        if not HAS_BRAINDECODE or not hasattr(bdm, "EEGConformer"):
+            raise RuntimeError("braindecode.models.EEGConformer is required.")
+        return bdm.EEGConformer(
+            n_chans=n_channels,
+            n_outputs=n_classes,
+            n_times=n_timepoints,
+            **kwargs,
+        )
+    elif name == "atcnet":
+        if not HAS_BRAINDECODE or not hasattr(bdm, "ATCNet"):
+            raise RuntimeError("braindecode.models.ATCNet is required.")
+        # Adapt kernel sizes cleanly for 160 Hz vs 250 Hz sampling rates
+        k1 = kwargs.pop("conv_block_kernel_length_1", max(16, int(round(64 * sfreq / 250.0))))
+        k2 = kwargs.pop("conv_block_kernel_length_2", max(8, int(round(16 * sfreq / 250.0))))
+        return bdm.ATCNet(
+            n_chans=n_channels,
+            n_outputs=n_classes,
+            n_times=n_timepoints,
+            sfreq=sfreq,
+            conv_block_kernel_length_1=k1,
+            conv_block_kernel_length_2=k2,
+            **kwargs,
+        )
+    elif name == "conv_bimamba":
+        from src.models.wav_kambanet import WavKambaNet
+        return WavKambaNet(
+            num_channels=n_channels,
+            num_classes=n_classes,
+            timepoints=n_timepoints,
+            sampling_rate=sfreq,
+            use_morlet_bank=False,
+            use_spatial_graph=False,
+            use_wav_kan=False,
+            use_mamba=True,
+            bidirectional=True,
+            classifier_type="linear",
+        )
     else:
         raise ValueError(
             f"Unknown baseline model name '{model_name}'. "
-            f"Supported names: eegnet, shallow_convnet, deep_convnet."
+            f"Supported: eegnet, shallow_convnet, deep_convnet, fbcnet, eegconformer, atcnet, conv_bimamba."
         )
